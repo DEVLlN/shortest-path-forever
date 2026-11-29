@@ -698,11 +698,14 @@ L["Right-click to choose map services."] = "ПКМ, чтобы выбрать у
 L["Use TomTom's arrow"] = "Использовать стрелку TomTom" -- mt
 L["With TomTom installed, point TomTom's arrow at each step instead of our arrow and the game's marker."] =
 	"Если установлен TomTom, направляет стрелку TomTom на каждый шаг вместо нашей стрелки и игрового маркера." -- mt
-L["The compass can stay on screen without a journey."] =
-	"Компас может оставаться на экране и без путешествия." -- mt
+L["The tracker's text keeps the game's font."] = "Текст трекера сохраняет шрифт игры." -- mt
 L["Mailbox"] = "Почтовый ящик" -- mt
 L["Skip this stop"] = "Пропустить эту остановку" -- mt
 L["Destination queued until combat ends."] = "Пункт назначения ожидает окончания боя." -- mt
 L["Keep the compass visible without a journey"] = "Показывать компас и без путешествия"
 L["Shows your heading when there are no directions to follow. Requires Show the compass."] =
 	"Показывает, куда вы смотрите, когда нет указаний маршрута. Требуется настройка «Показывать компас»."
+L["Flight detour allowance"] = "Допустимый крюк на перелёте" -- mt
+L["How much extra time you are willing to spend to take a flight instead of walking."] =
+	"Сколько дополнительного времени вы готовы потратить на перелёт вместо пешего пути." -- mt
+L["%d min"] = "%d мин" -- mt

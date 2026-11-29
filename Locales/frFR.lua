@@ -661,10 +661,14 @@ L["Right-click to choose map services."] = "Clic droit pour choisir les services
 L["Use TomTom's arrow"] = "Utiliser la flèche de TomTom" -- mt
 L["With TomTom installed, point TomTom's arrow at each step instead of our arrow and the game's marker."] =
 	"Avec TomTom installé, pointe la flèche de TomTom vers chaque étape au lieu de notre flèche et du marqueur du jeu." -- mt
-L["The compass can stay on screen without a journey."] = "La boussole peut rester à l'écran sans trajet." -- mt
+L["The tracker's text keeps the game's font."] = "Le texte du suivi garde la police du jeu." -- mt
 L["Mailbox"] = "Boîte aux lettres" -- mt
 L["Skip this stop"] = "Passer cette étape de collecte" -- mt
 L["Destination queued until combat ends."] = "Destination en attente jusqu’à la fin du combat." -- mt
 L["Keep the compass visible without a journey"] = "Garder la boussole visible sans trajet" -- mt
 L["Shows your heading when there are no directions to follow. Requires Show the compass."] =
 	"Indique la direction dans laquelle vous regardez quand aucun itinéraire ne vous guide. Nécessite l’option « Afficher la boussole »." -- mt
+L["Flight detour allowance"] = "Marge de détour en vol" -- mt
+L["How much extra time you are willing to spend to take a flight instead of walking."] =
+	"Le temps supplémentaire que vous êtes prêt à consacrer à un vol plutôt qu’à un trajet à pied." -- mt
+L["%d min"] = "%d min" -- mt
