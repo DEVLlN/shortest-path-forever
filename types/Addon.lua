@@ -100,6 +100,7 @@
 ---@field hearthMinimumSavings number
 ---@field teleportMinimumSavings number
 ---@field roadDetour number
+---@field flightAllowance number
 ---@field destinationPinSize number
 ---@field arrowScale number
 ---@field minimapRouteScale number
@@ -441,6 +442,7 @@
 ---@field avoidHighZones? boolean -- walks go round zones whose lowest level is 4 or more above yours (Hazards.lua)
 ---@field followRoads? boolean -- walks prefer roads (Data/RoadCells.lua)
 ---@field roadDetour? number -- extra off-road cost in percent, 0 to 200, default 50
+---@field flightAllowance? number -- extra minutes a journey may spend to fly instead of walking, default 0
 ---@field whatsNew? boolean
 ---@field seenVersion? string -- the version last loaded, for the line after an update (WhatsNew.lua)
 ---@field debug? boolean
@@ -614,6 +616,7 @@ ShortestPathForeverPathData = nil
 ---@field withoutOpening? SPFLeg plan as if this step, from where it leaves, were not there
 ---@field incumbent? number
 ---@field incumbentPlan? SPFPlan
+---@field flightAllowance? number extra minutes a journey may spend to fly instead of walking
 ---@field lowerBound? boolean the soonest any route could arrive, before the hearth, teleport and ride preferences
 ---@field endpointBounds? boolean use terrain lower bounds for unresolved start and goal walks
 ---@field hearthMinimumSavings? number

@@ -50,7 +50,6 @@ from baker.geometry import (
     point_in_convex,
     poly_distance,
     poly_distance2,
-    seg_in_box,
 )  # noqa: E402
 from baker.inputs import arguments, generator_digest, source_label  # noqa: E402
 from baker.measure import record, tile_hashes  # noqa: E402
@@ -80,6 +79,8 @@ PRUNE = 1.02  # drop an intra edge when a two-hop path is within 2%
 MIN_COMPONENT = 500
 DROP_BUCKET = 8.0  # yards: the bucket a drop's ledge and landing find their nearest poly through
 DIRS = {(1, 0): 0, (-1, 0): 1, (0, 1): 2, (0, -1): 3, (1, 1): 4, (1, -1): 5, (-1, 1): 6, (-1, -1): 7}
+WALK_MARK = 2048  # added to a drop record's cost when the link is a dry walk, not a fall
+WALK_SAMPLES = 8  # points along each portal a walk round a corner is measured through
 MARGIN = 1.0  # a step between cells may use navmesh this far outside the two cells (yd)
 CLIMB = 3.0  # two surfaces at one point are the same layer within this height (yd)
 ZQ = 2  # base heights are stored to this step (yd)
@@ -116,6 +117,13 @@ LINKS = defaultdict(dict)  # node -> {node it steps to besides the base grid's o
 # (node, node) steps whose direction the navmesh walk decided where the stored heights would not: the runtime takes them
 # as written, with no steep test (#1101). A rasterize_tile link marks one with the cost FREE_STEP.
 FREE = set()
+WALKS = set()  # (u, v) of costed links that are a dry walk, not a fall or a teleport: two-way, never a jump
+
+
+class Walk(float):
+    """A link's cost that prices a dry walk round a corner. A float subclass, so it pickles from the workers."""
+
+
 FREE_STEP = "free"
 NARROW_STEP = "narrow"
 WET_STEP = "wet"
@@ -411,8 +419,8 @@ def components(spots, joins=(), lift_stops=()):
                 if d < stand[n][0]:
                     stand[n] = (d, loc[i])
                 # The animation's stop is at the car origin. The lip can be in the next walking cell, but a player
-                # must be able to step across. Reject dry ground beyond a cell or the player's step height.
-                if not lip_candidate or d > CS or d >= approaches[n][0]:
+                # must be able to step across. Reject dry ground beyond a cell horizontally or the player's step height.
+                if not lip_candidate or d >= approaches[n][0] or poly_distance2(x, y, [p[:2] for p in pts]) > CS:
                     continue
                 px, py = nearest_point2(x, y, [p[:2] for p in pts])
                 center = tuple(sum(p[axis] for p in pts) / len(pts) for axis in range(3))
@@ -859,20 +867,30 @@ def rasterize_tile(rc):
         steep = polys[pa]["steep"] or polys[pb]["steep"]
         if pa == pb and (not steep or height(polys[pb], *b) <= height(polys[pa], *a) + 0.01):
             return True
-        (xi, yi), (xj, yj) = divmod(i, GH), divmod(j, GH)
-        box = (
-            X0 + min(xi, xj) * CS - MARGIN,
-            X0 + (max(xi, xj) + 1) * CS + MARGIN,
-            Y0 + min(yi, yj) * CS - MARGIN,
-            Y0 + (max(yi, yj) + 1) * CS + MARGIN,
-        )
+        # The step belongs to its two cells (+ MARGIN), not to the bounding box of the pair: a diagonal's box holds two
+        # more cells, and a walk round through them is the two orthogonal steps those cells own, not this one, which
+        # would take the whole detour for one cell's price (#1108).
+        squares = [
+            (X0 + gx * CS - MARGIN, X0 + (gx + 1) * CS + MARGIN, Y0 + gy * CS - MARGIN, Y0 + (gy + 1) * CS + MARGIN)
+            for gx, gy in (divmod(i, GH), divmod(j, GH))
+        ]
+
+        def inside(p, q):
+            """The part of portal p-q inside either cell: the two parts touch (the cells and margins overlap), so the
+            ends of the whole are the two farthest of the clipped ends. None when it reaches neither."""
+            clipped = [c for c in (clip_segment(p, q, box=cell) for cell in squares) if c is not None]
+            if len(clipped) < 2:
+                return clipped[0] if clipped else None
+            ends = [e for c in clipped for e in c]
+            return max(((e, f) for e in ends for f in ends), key=lambda ef: math.dist(*ef))
+
         # Steep anchors go through the search below, which holds them to the downhill rule: a shortcut that joined
         # one poly or two neighbours outright let a flat cell climb onto the steep face beside it, and the step was
         # taken as written, up the mountain outside Ironforge's gate (#1011).
         if pb in adj.get(pa, ()) and not steep:
             # An edge shared anywhere is not a path between these two cells: a street and a keep floor that meet
-            # only at a doorway far outside the box must not link every pair of cells facing each other (#890).
-            return seg_in_box(*portal[(pa, pb)], box=box)
+            # only at a doorway far outside the cells must not link every pair of cells facing each other (#890).
+            return inside(*portal[(pa, pb)]) is not None
         hb = height(polys[pb], *b)
         best = {pa: height(polys[pa], *a) if polys[pa]["steep"] else math.inf}
         stack = [pa]
@@ -882,7 +900,7 @@ def rasterize_tile(rc):
             for v in adj.get(u, ()):
                 # Only this part of the portal belongs to the step. Remote ends must not supply a higher
                 # entry ceiling or a lower exit from steep ground outside the two cells.
-                ends = clip_segment(*portal[(u, v)], box=box)
+                ends = inside(*portal[(u, v)])
                 if ends is None:
                     continue
                 if polys[u]["steep"] and min(height(polys[u], *e) for e in ends) > ceiling + 0.01:
@@ -900,6 +918,65 @@ def rasterize_tile(rc):
                 best[v] = top
                 stack.append(v)
         return False
+
+    def walk_round(i, la, j, lb):
+        """The dry walk between two surfaces that the two cells themselves do not hold, as its length in yards, or
+        None: a floor's dock or stair can bend through the cells beside a diagonal, and no orthogonal step of the
+        grid describes it. It is priced by the walk itself, through flat dry ground in the pair's bounding box, not
+        as one diagonal."""
+        (pa, a), (pb, b) = layers[i][la][2], layers[j][lb][2]
+        (xi, yi), (xj, yj) = divmod(i, GH), divmod(j, GH)
+        box = (
+            X0 + min(xi, xj) * CS - MARGIN,
+            X0 + (max(xi, xj) + 1) * CS + MARGIN,
+            Y0 + min(yi, yj) * CS - MARGIN,
+            Y0 + (max(yi, yj) + 1) * CS + MARGIN,
+        )
+        if any(polys[p]["water"] or polys[p]["steep"] for p in (pa, pb)):
+            return None
+        # The shortest chain of polys, by the walk through the middle of each portal; then the shortest line through
+        # that chain's portals, each sampled along its length (#1446).
+        before, best, queue = {pa: None}, {pa: (0.0, a[:2])}, [(0.0, pa)]
+        done = set()
+        while queue:
+            spent, u = heapq.heappop(queue)
+            if u in done:
+                continue
+            done.add(u)
+            if u == pb:
+                break
+            at = best[u][1]
+            for v in adj.get(u, ()):
+                if v in done or polys[v]["water"] or polys[v]["steep"]:
+                    continue
+                ends = clip_segment(*portal[(u, v)], box=box)
+                if ends is None:
+                    continue
+                mid = ((ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2)
+                reach = spent + math.dist(at, mid)
+                if v not in best or reach < best[v][0]:
+                    best[v] = (reach, mid)
+                    before[v] = u
+                    heapq.heappush(queue, (reach, v))
+        if pb not in done:
+            return None
+        gates, v = [], pb
+        while before[v] is not None:
+            ends = clip_segment(*portal[(before[v], v)], box=box)
+            gates.append(
+                [
+                    (
+                        ends[0][0] + (ends[1][0] - ends[0][0]) * t / WALK_SAMPLES,
+                        ends[0][1] + (ends[1][1] - ends[0][1]) * t / WALK_SAMPLES,
+                    )
+                    for t in range(WALK_SAMPLES + 1)
+                ]
+            )
+            v = before[v]
+        reach = [(0.0, a[:2])]
+        for gate in [*reversed(gates), [b[:2]]]:
+            reach = [min((d + math.dist(p, q), q) for d, p in reach) for q in gate]
+        return reach[0][0]
 
     masks = bytearray(CELLS * CELLS)
     floors, links = [], []
@@ -923,6 +1000,9 @@ def rasterize_tile(rc):
                     for lb in range(len(layers.get(j, ()))):
                         land = surfaces[la][1] == 1 and layers[j][lb][1] == 1
                         if not linked(i, la, j, lb):
+                            walked = walk_round(i, la, j, lb) if la or lb else None
+                            if walked is not None:
+                                links.append((i, layers[i][la][0], j, layers[j][lb][0], Walk(walked)))
                             continue
                         restriction = None
                         if land:
@@ -1159,7 +1239,7 @@ def reset_floors():
     """Empty what assemble_floors fills, so the grid can be assembled again after a tile is rasterized afresh."""
     for a in (FLOOR_CELL, FLOOR_VAL, FLOOR_Z, FLOOR_LAYER):
         del a[:]
-    for d in (LINKS, FREE, FLOORS_OF, LINKED_OF, FLOORS_AT, WET_STEPS, NARROW_STEPS):
+    for d in (LINKS, FREE, WALKS, FLOORS_OF, LINKED_OF, FLOORS_AT, WET_STEPS, NARROW_STEPS):
         d.clear()
 
 
@@ -1829,7 +1909,7 @@ class RawLinks:
     held gigabytes through the whole graph build. Heights and costs are the workers' own doubles, so every value
     reads back exactly as it was sent."""
 
-    NONE, FREE, COST, WET, NARROW = range(5)
+    NONE, FREE, COST, WET, NARROW, WALK = range(6)
 
     def __init__(self):
         self.i, self.j = array("i"), array("i")
@@ -1854,6 +1934,9 @@ class RawLinks:
             elif cost == NARROW_STEP:
                 self.kind.append(self.NARROW)
                 self.cost.append(0.0)
+            elif isinstance(cost, Walk):
+                self.kind.append(self.WALK)
+                self.cost.append(cost)
             else:
                 self.kind.append(self.COST)
                 self.cost.append(cost)
@@ -1862,9 +1945,9 @@ class RawLinks:
         return len(self.kind)
 
     def __iter__(self):
-        sentinels = (None, FREE_STEP, None, WET_STEP, NARROW_STEP)
+        sentinels = (None, FREE_STEP, None, WET_STEP, NARROW_STEP, None)
         for n, kind in enumerate(self.kind):
-            cost = self.cost[n] if kind == self.COST else sentinels[kind]
+            cost = self.cost[n] if kind == self.COST else Walk(self.cost[n]) if kind == self.WALK else sentinels[kind]
             yield self.i[n], self.za[n], self.j[n], self.zb[n], cost
 
 
@@ -1903,7 +1986,12 @@ def assemble_floors(floors, links, *, directed=False):
             cost = None
         current = LINKS[a]
         if b not in current or cheaper(current[b], cost):
-            current[b] = cost
+            current[b] = float(cost) if isinstance(cost, Walk) else cost
+            # the link kept is the one marked: a drop that is cheaper than a walk between the same cells stays a drop
+            if isinstance(cost, Walk):
+                WALKS.add((a, b))
+            else:
+                WALKS.discard((a, b))
     for n in sorted(LINKS):
         LINKED_OF[cluster_of_cell(n)].append(n)
     print(
@@ -2087,7 +2175,7 @@ def encode_floors(grid, k, lnode):
             if cost is not None:
                 dx, dy = offset(u, v)
                 assert -8 <= dx <= 7 and -8 <= dy <= 7, (dx, dy)
-                drops.append((lnode(u), dx + 8, dy + 8, layer(v), round(cost)))
+                drops.append((lnode(u), dx + 8, dy + 8, layer(v), drop_symbol(u, v, cost)))
                 continue
             assert d is not None, (u, v)
             if (u, v) in carried:
@@ -2113,6 +2201,13 @@ def encode_floors(grid, k, lnode):
     out.append(enc(len(drops), 3))
     out += [enc(n, 3) + enc(dx, 1) + enc(dy, 1) + enc(la, 1) + enc(cost, 2) for n, dx, dy, la, cost in sorted(drops)]
     return "".join(out)
+
+
+def drop_symbol(u, v, cost):
+    """A drop record's two-symbol cost: whole yards below WALK_MARK, plus WALK_MARK for a dry walk (not a fall)."""
+    yards = round(cost)
+    assert yards < WALK_MARK, (u, v, cost)
+    return yards + WALK_MARK * ((u, v) in WALKS)
 
 
 def implicit_landing(k, u, dx, dy):
@@ -2149,7 +2244,7 @@ def encode_directed_floors(k, lnode):
             layer = FLOOR_LAYER[v - GW * GH] if v >= GW * GH else 0
             if cost is not None:
                 assert -8 <= dx <= 7 and -8 <= dy <= 7, (dx, dy)
-                drops.append((lnode(u), dx + 8, dy + 8, layer, round(cost)))
+                drops.append((lnode(u), dx + 8, dy + 8, layer, drop_symbol(u, v, cost)))
             else:
                 masks[u].setdefault(DIRS[dx, dy], []).append(layer)
 
