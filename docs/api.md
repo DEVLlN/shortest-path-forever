@@ -1,6 +1,6 @@
 # Addon API
 
-Addons can use `ShortestPathForever.API` (`version = 2`, `minor = 13`) with uiMapIDs and normalized 0-1 coordinates.
+Addons can use `ShortestPathForever.API` (`version = 2`, `minor = 15`) with uiMapIDs and normalized 0-1 coordinates.
 Version 2 removes peer sharing and `Leaderboard`; callers must accept versions 1 and 2 and reject future versions. Check that a function exists before calling it, because an older
 addon may not have it yet. The full types are in [`types/API.lua`](../types/API.lua). On ForeverCore 1.3.2 or
 later, the API is also listed by `ForeverCore.APIKit.Addons()`.
@@ -18,6 +18,8 @@ the addon can use it once it shows the requested map.
 
 ## Minor history
 
+- Version 2, `minor = 15` adds `PlanRoute`.
+- Version 2, `minor = 14` adds `NavigateRoute`'s `loop` option.
 - Version 2, `minor = 13` adds the `"player"` origin to `WalkPath`, `EstimateWalks`, `Estimate` and `EstimateDetail`.
 - Version 2, `minor = 12` adds `NavigateRoute`'s `tourLine` option.
 - Version 2, `minor = 11` adds the `"skipped"` result of `Ended`.
@@ -79,6 +81,16 @@ the addon can use it once it shows the requested map.
   estimate from the player's current position. These estimates still omit endpoint terrain
   searches. Their cache uses the player's exact world position and known height.
 
+- `PlanRoute(owner, from, to, callback)` plans the route a journey would take from `from` (a `{map, x, y}` place or
+  `"player"`) to `to`, without starting a journey, drawing guidance or changing the one under way. It uses the
+  player's own route settings and the same plan as `EstimateDetail`, under the addon's frame budget, and never calls
+  back inside the call. `callback(route, reason)` receives a fresh `{seconds, legs, navVersion}`: `seconds` equals
+  `Estimate`'s answer, and each leg is `{mode, text, seconds, from?, to?, waypoints?}` as `Journey()` words its legs.
+  A walk leg's `waypoints` are its start, bends and snapped end, as `WalkPath` gives them; a leg that is no walk, or a
+  walk the walking maps cannot search, has none. As with `WalkPath`, a new call from the same `owner` replaces its
+  pending one, and the returned function cancels it. On failure `route` is `nil` and `reason` is `"unreachable"` or
+  `"error"`.
+
 - `NavVersion()` returns a string naming the walking data this build ships. Drop cached walk paths and costs when
   it changes. Compare a path's `navVersion` with `NavVersion()` to check the data version. For `"player"` origins,
   request a fresh path or costs whenever you need the current position and floor, even if the version stays
@@ -105,6 +117,12 @@ the addon can use it once it shows the requested map.
   them at full strength). The minimap circles the next stop instead of covering it, and its line stops short of that
   circle and of your arrow, so what stands there shows. The
   default is `false`, and it too belongs to that journey.
+  `{ tourLine = true, loop = true }` takes the stops as a closed loop of 2 to 2048: after the last comes the first, and
+  the journey runs until it is cancelled or replaced. The world map draws the whole loop as one flowing line that
+  passes through every stop: the leg under way and the next nine bright, the rest faint, the stops already walked
+  dimmed, with arrows showing which way it runs. The minimap still shows the leg under way exactly. `CurrentStop`
+  counts round the loop. To carry on from another stop, submit the same loop starting there. `loop` without
+  `tourLine` is invalid.
   Any other options table, key, policy or non-boolean switch answers
   `nil, "invalid"` and changes nothing. A route keeps its policy until the
   same owner or another one submits again.
@@ -238,6 +256,10 @@ map for `from`'s map. Once started,
 both callbacks use `"nodata"`, `"outside"`, `"offmesh"`, `"unreachable"` or `"error"` for failures.
 `EstimateWalks` passes all costs as `false` on a batch failure, and `WalkPath` passes `nil` for the path.
 `WalkPath` also reports `"outside"` if a waypoint cannot be projected onto a uiMap.
+
+`PlanRoute` refuses with `"invalid"` (an owner, place or callback it cannot use), `"combat"`, `"loading"` or
+`"unavailable"` for `"player"` as above; it has no `"nodata"`, and its places may stand on different maps. Once
+started it fails with `"unreachable"` or `"error"`.
 
 ## The journey under way
 

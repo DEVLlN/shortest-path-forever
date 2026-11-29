@@ -50,14 +50,13 @@ from baker.geometry import (
     point_in_convex,
     poly_distance,
     poly_distance2,
-    seg_in_box,
 )  # noqa: E402
 from baker.inputs import arguments, generator_digest, source_label  # noqa: E402
 from baker.measure import record, tile_hashes  # noqa: E402
 from baker.overhead import ClusterSurfaces  # noqa: E402
 from baker.terrain import encode_sparse as encode_terrain  # noqa: E402
 from baker.terrain import sample_cluster  # noqa: E402
-from baker.tiles import load_tile  # noqa: E402
+from baker.tiles import PLAYER_STEP, load_tile, subtile_links  # noqa: E402
 from forever_tools.fsio import atomic_write  # noqa: E402
 
 MM = os.environ.get("NAV_MM", "mm")
@@ -80,6 +79,8 @@ PRUNE = 1.02  # drop an intra edge when a two-hop path is within 2%
 MIN_COMPONENT = 500
 DROP_BUCKET = 8.0  # yards: the bucket a drop's ledge and landing find their nearest poly through
 DIRS = {(1, 0): 0, (-1, 0): 1, (0, 1): 2, (0, -1): 3, (1, 1): 4, (1, -1): 5, (-1, 1): 6, (-1, -1): 7}
+WALK_MARK = 2048  # added to a drop record's cost when the link is a dry walk, not a fall
+WALK_SAMPLES = 8  # points along each portal a walk round a corner is measured through
 MARGIN = 1.0  # a step between cells may use navmesh this far outside the two cells (yd)
 CLIMB = 3.0  # two surfaces at one point are the same layer within this height (yd)
 ZQ = 2  # base heights are stored to this step (yd)
@@ -116,6 +117,13 @@ LINKS = defaultdict(dict)  # node -> {node it steps to besides the base grid's o
 # (node, node) steps whose direction the navmesh walk decided where the stored heights would not: the runtime takes them
 # as written, with no steep test (#1101). A rasterize_tile link marks one with the cost FREE_STEP.
 FREE = set()
+WALKS = set()  # (u, v) of costed links that are a dry walk, not a fall or a teleport: two-way, never a jump
+
+
+class Walk(float):
+    """A link's cost that prices a dry walk round a corner. A float subclass, so it pickles from the workers."""
+
+
 FREE_STEP = "free"
 NARROW_STEP = "narrow"
 WET_STEP = "wet"
@@ -185,11 +193,12 @@ def cluster_of_tile(rr, cc):
     return ((31 - rr) - CX0) * NY + ((31 - cc) - CY0)
 
 
-def places(map_id):
-    """The map's fixed places with a height, as (x, y, z): players arrive there, so their ground is reached."""
-    run = subprocess.run(
-        ["luajit", "tools/baker/places.lua", str(map_id)], cwd=ROOT, check=True, capture_output=True, text=True
-    )
+def places(map_id, lifts=False):
+    """The map's fixed places with a height, or only its lift stops, as (x, y, z)."""
+    command = ["luajit", "tools/baker/places.lua", str(map_id)]
+    if lifts:
+        command.append("lifts")
+    run = subprocess.run(command, cwd=ROOT, check=True, capture_output=True, text=True)
     return [tuple(p) for p in json.loads(run.stdout)]
 
 
@@ -271,7 +280,7 @@ def read_tile(rc):
     ok = [bool(walkable(pts_of[i], flags, area, typ)) for i, (_, _, flags, area, typ) in enumerate(tile_polys)]
     # Detour holds (west, up, north); a connection's ends are in the same frame as the vertices
     drops = [((pos[2], pos[0], pos[1]), (pos[5], pos[3], pos[4])) for pos, _, _, _ in connections]
-    polys, links, border = [], [], []
+    polys, links, border, open_edges = [], [], [], []
     for i, (_pv, pn, _flags, area, _typ) in enumerate(tile_polys):
         if not ok[i]:
             continue
@@ -279,9 +288,10 @@ def read_tile(rc):
         polys.append((i, pts, area in (AREA_WATER, AREA_OCEAN), area == AREA_GROUND_STEEP))
         n = len(pts)
         for e, nb in enumerate(pn):
-            if nb == 0:
-                continue
             p1, p2 = pts[e], pts[(e + 1) % n]
+            if nb == 0:
+                open_edges.append((i, p1, p2))
+                continue
             if nb & 0x8000:  # tile-border edge; detour side 0/4 is an x (= world Y) border
                 side = nb & 0xFF
                 if side in (0, 4):
@@ -291,6 +301,7 @@ def read_tile(rc):
                 border.append((key, i, lo, hi, (p1[2] + p2[2]) / 2))
             elif ok[nb - 1]:
                 links.append((i, nb - 1, p1[:2], p2[:2]))
+    links.extend(subtile_links(open_edges))
     return polys, links, border, drops
 
 
@@ -317,15 +328,18 @@ def gid(rc, i):
     return ORD[rc] << 16 | i
 
 
-def components(spots, joins=()):
+def components(spots, joins=(), lift_stops=()):
     """Pass 1: union-find over every walkable poly of the map; SIZE records each poly's component size, or 0 for a
     component not kept. A place stands on its nearest walkable poly in its own or a neighbouring tile, whatever that
     poly's component. joins are hops, (trigger, radius, landing): the polys a hop's two ends stand on are one
     component, as the hop's link joins them. A drop (the local bake's off-mesh connection) leads from the poly nearest
     its ledge to the poly nearest its landing, in the landing's tile, so ground entered only by dropping in, such as
-    the Caverns of Time floor, is kept with the ground above it (#1211)."""
+    the Caverns of Time floor, is kept with the ground above it (#1211). A supported lift stop also keeps its assigned
+    dry landing even when the landing is a small component."""
     global SIZE
     spots = list(spots) + [h[0] for h in joins] + [h[2] for h in joins]
+    lift_stops = set(lift_stops)
+    approaches = {n: (math.inf, -1) for n, point in enumerate(spots) if point in lift_stops}
     arcs = []  # one-way drops as (dense id of the ledge poly, dense id of the landing poly)
     landing = defaultdict(list)  # tile -> drops landing in it, as (ledge dense id, landing point)
     parent = array("i")
@@ -393,15 +407,25 @@ def components(spots, joins=()):
         for i, j, _, _ in links:
             parent[find(loc[i])] = find(loc[j])
         for n in near.get(rc, ()):
-            for i, pts, _, _ in polys:
+            point = spots[n]
+            x, y, z = point
+            for i, pts, water, steep in polys:
                 # the gap to the poly's bounding box never exceeds the distance to the poly
-                gap = max(
-                    max(min(p[a] for p in pts) - spots[n][a], spots[n][a] - max(p[a] for p in pts)) for a in (0, 1, 2)
-                )
-                if gap < stand[n][0]:
-                    d = poly_distance(spots[n], pts)
-                    if d < stand[n][0]:
-                        stand[n] = (d, loc[i])
+                gap = max(max(min(p[a] for p in pts) - point[a], point[a] - max(p[a] for p in pts)) for a in range(3))
+                lip_candidate = n in approaches and not (water or steep) and gap <= min(CS, approaches[n][0])
+                if gap >= stand[n][0] and not lip_candidate:
+                    continue
+                d = poly_distance(point, pts)
+                if d < stand[n][0]:
+                    stand[n] = (d, loc[i])
+                # The animation's stop is at the car origin. The lip can be in the next walking cell, but a player
+                # must be able to step across. Reject dry ground beyond a cell horizontally or the player's step height.
+                if not lip_candidate or d >= approaches[n][0] or poly_distance2(x, y, [p[:2] for p in pts]) > CS:
+                    continue
+                px, py = nearest_point2(x, y, [p[:2] for p in pts])
+                center = tuple(sum(p[axis] for p in pts) / len(pts) for axis in range(3))
+                if abs(height({"plane": plane(pts, center)}, px, py) - z) <= PLAYER_STEP:
+                    approaches[n] = (d, loc[i])
         for key, i, lo, hi, z in edges:
             g = gid(rc, i)
             dense[g] = loc[i]
@@ -422,9 +446,10 @@ def components(spots, joins=()):
     reached = {find(x) for _, x in stand if x >= 0}
     if not reached:
         sys.exit(f"no fixed place of map {MAP} stands on the selected tiles, so none of their ground is reachable")
-    # A place keeps its component unless that is a speck; ground a drop reaches from kept ground is walked to, however
-    # small, and drops are followed one way only, so a ledge or roof that drops onto the ground is not kept by it.
+    # A place keeps its component unless that is a speck. A lift carries a player to its boarding lip even when the
+    # landing is small, and a drop reaches only its landing, so a roof that drops to the ground is not kept by it.
     placed = {r for r in reached if size[r] >= MIN_COMPONENT}
+    placed.update(find(x) for _, x in approaches.values() if x >= 0)
     kept = set(placed)
     down = defaultdict(set)
     for a, b in arcs:
@@ -503,6 +528,17 @@ def rasterize_layers(polys, adj, portal, bounds):
         gx, gy = int((x - X0) // CS), int((y - Y0) // CS)
         return gx * GH + gy if ax0 <= gx <= ax1 and ay0 <= gy <= ay1 else -1
 
+    def sample(i, pid, point):
+        p = polys[pid]
+        z = height(p, *point)
+        candidates = surf[i]
+        ground = not (p["steep"] or p["water"])
+        # Keep ordinary ground beside a steep sample so the layer selection can rank both.
+        if not any(
+            abs(h - z) < CLIMB and (not ground or not polys[other]["steep"]) for _, h, _, other, _, _ in candidates
+        ):
+            candidates.append((p["size"], z, 2 if p["water"] else 1, pid, point, bool(candidates)))
+
     for pid in sorted(polys):
         p = polys[pid]
         v = 2 if p["water"] else 1
@@ -528,7 +564,7 @@ def rasterize_layers(polys, adj, portal, bounds):
     # These surfaces anchor on the sampled point of that line, since the cell centre may lie off the mesh, and take the
     # poly's own height there. The centroid's height is the poly's height somewhere else: on a ramp it misplaced a cell
     # by several yards, and the step beside it read as a climb past 50 degrees, so the Dun Algaz tunnel walked one way
-    # only (#1011). Only the first passage through an empty cell may become its base; later ones can only add a floor.
+    # only (#1011). The first passage through an empty cell supplies its base candidate.
     for u in sorted(adj):
         for w in sorted(adj[u]):
             if w <= u:
@@ -536,18 +572,16 @@ def rasterize_layers(polys, adj, portal, bounds):
             pu, pw = polys[u], polys[w]
             e1, e2 = portal[(u, w)]
             mid = ((e1[0] + e2[0]) / 2, (e1[1] + e2[1]) / 2)
-            for a, b, p, pid in ((pu["c"], mid, pu, u), (mid, pw["c"], pw, w)):
+            for a, b, pid in ((pu["c"], mid, u), (mid, pw["c"], w)):
                 steps = int(math.dist(a[:2], b[:2]) / (CS / 4)) + 1
                 for t in range(steps + 1):
                     q = (a[0] + (b[0] - a[0]) * t / steps, a[1] + (b[1] - a[1]) * t / steps)
                     i = at(*q)
-                    z = height(p, *q)
-                    if i >= 0 and not any(abs(s[1] - z) < CLIMB for s in surf[i]):
-                        surf[i].append((p["size"], z, 2 if p["water"] else 1, pid, q, bool(surf[i])))
+                    if i >= 0:
+                        sample(i, pid, q)
     # A poly covering part of a cell but not its centre is still ground the player stands on in that cell: a stall or
     # a lamp post on a street's cell centre must not leave the cell only the ground under the city (#1046). It anchors
-    # on the centroid of its part inside the cell and only adds a floor, never the base, so a cell's base and its
-    # empty cells stay as the centre sample decides.
+    # on the centroid of its part inside the cell. It can replace a nearby steep layer or add a floor.
     stood = {i for i, ss in surf.items() if ss}
     for pid in sorted(polys):
         p = polys[pid]
@@ -559,11 +593,8 @@ def rasterize_layers(polys, adj, portal, bounds):
                     continue
                 x0, y0 = X0 + gx * CS, Y0 + gy * CS
                 c = centroid(clip_convex(p["pts"], (x0, x0 + CS, y0, y0 + CS)))
-                if c is None:
-                    continue
-                z = height(p, *c)
-                if not any(abs(s[1] - z) < CLIMB for s in surf[i]):
-                    surf[i].append((p["size"], z, 2 if p["water"] else 1, pid, c, True))
+                if c is not None:
+                    sample(i, pid, c)
 
     def pieces(ss, i):
         """The piece of surface each of the cell's candidates stands on, as a group number."""
@@ -592,6 +623,15 @@ def rasterize_layers(polys, adj, portal, bounds):
         # it shut in the ledge Lord Melenas stands on, two yards under a steep sliver of its rock (#1015).
         rank = [(s[0], not polys[s[3]]["steep"], s[1]) for s in ss]
         base = max((n for n, s in enumerate(ss) if not s[5]), key=rank.__getitem__)
+        size, z, _, pid, _, _ = ss[base]
+        if polys[pid]["steep"]:
+            # Ground within one layer can replace the selected steep base at the same component rank.
+            ground = (
+                n
+                for n, s in enumerate(ss)
+                if s[0] == size and s[2] == 1 and not polys[s[3]]["steep"] and abs(s[1] - z) < CLIMB
+            )
+            base = max(ground, key=rank.__getitem__, default=base)
         chosen, taken = [base], {piece[base]}
         # Lake and sea beds never reach here: the TrinityCore patch bakes ground the water reaches as area 7, which
         # walkable() refuses. Ground further down, behind solid ground, is a tunnel or a cellar and stays: the
@@ -827,20 +867,30 @@ def rasterize_tile(rc):
         steep = polys[pa]["steep"] or polys[pb]["steep"]
         if pa == pb and (not steep or height(polys[pb], *b) <= height(polys[pa], *a) + 0.01):
             return True
-        (xi, yi), (xj, yj) = divmod(i, GH), divmod(j, GH)
-        box = (
-            X0 + min(xi, xj) * CS - MARGIN,
-            X0 + (max(xi, xj) + 1) * CS + MARGIN,
-            Y0 + min(yi, yj) * CS - MARGIN,
-            Y0 + (max(yi, yj) + 1) * CS + MARGIN,
-        )
+        # The step belongs to its two cells (+ MARGIN), not to the bounding box of the pair: a diagonal's box holds two
+        # more cells, and a walk round through them is the two orthogonal steps those cells own, not this one, which
+        # would take the whole detour for one cell's price (#1108).
+        squares = [
+            (X0 + gx * CS - MARGIN, X0 + (gx + 1) * CS + MARGIN, Y0 + gy * CS - MARGIN, Y0 + (gy + 1) * CS + MARGIN)
+            for gx, gy in (divmod(i, GH), divmod(j, GH))
+        ]
+
+        def inside(p, q):
+            """The part of portal p-q inside either cell: the two parts touch (the cells and margins overlap), so the
+            ends of the whole are the two farthest of the clipped ends. None when it reaches neither."""
+            clipped = [c for c in (clip_segment(p, q, box=cell) for cell in squares) if c is not None]
+            if len(clipped) < 2:
+                return clipped[0] if clipped else None
+            ends = [e for c in clipped for e in c]
+            return max(((e, f) for e in ends for f in ends), key=lambda ef: math.dist(*ef))
+
         # Steep anchors go through the search below, which holds them to the downhill rule: a shortcut that joined
         # one poly or two neighbours outright let a flat cell climb onto the steep face beside it, and the step was
         # taken as written, up the mountain outside Ironforge's gate (#1011).
         if pb in adj.get(pa, ()) and not steep:
             # An edge shared anywhere is not a path between these two cells: a street and a keep floor that meet
-            # only at a doorway far outside the box must not link every pair of cells facing each other (#890).
-            return seg_in_box(*portal[(pa, pb)], box=box)
+            # only at a doorway far outside the cells must not link every pair of cells facing each other (#890).
+            return inside(*portal[(pa, pb)]) is not None
         hb = height(polys[pb], *b)
         best = {pa: height(polys[pa], *a) if polys[pa]["steep"] else math.inf}
         stack = [pa]
@@ -850,7 +900,7 @@ def rasterize_tile(rc):
             for v in adj.get(u, ()):
                 # Only this part of the portal belongs to the step. Remote ends must not supply a higher
                 # entry ceiling or a lower exit from steep ground outside the two cells.
-                ends = clip_segment(*portal[(u, v)], box=box)
+                ends = inside(*portal[(u, v)])
                 if ends is None:
                     continue
                 if polys[u]["steep"] and min(height(polys[u], *e) for e in ends) > ceiling + 0.01:
@@ -868,6 +918,65 @@ def rasterize_tile(rc):
                 best[v] = top
                 stack.append(v)
         return False
+
+    def walk_round(i, la, j, lb):
+        """The dry walk between two surfaces that the two cells themselves do not hold, as its length in yards, or
+        None: a floor's dock or stair can bend through the cells beside a diagonal, and no orthogonal step of the
+        grid describes it. It is priced by the walk itself, through flat dry ground in the pair's bounding box, not
+        as one diagonal."""
+        (pa, a), (pb, b) = layers[i][la][2], layers[j][lb][2]
+        (xi, yi), (xj, yj) = divmod(i, GH), divmod(j, GH)
+        box = (
+            X0 + min(xi, xj) * CS - MARGIN,
+            X0 + (max(xi, xj) + 1) * CS + MARGIN,
+            Y0 + min(yi, yj) * CS - MARGIN,
+            Y0 + (max(yi, yj) + 1) * CS + MARGIN,
+        )
+        if any(polys[p]["water"] or polys[p]["steep"] for p in (pa, pb)):
+            return None
+        # The shortest chain of polys, by the walk through the middle of each portal; then the shortest line through
+        # that chain's portals, each sampled along its length (#1446).
+        before, best, queue = {pa: None}, {pa: (0.0, a[:2])}, [(0.0, pa)]
+        done = set()
+        while queue:
+            spent, u = heapq.heappop(queue)
+            if u in done:
+                continue
+            done.add(u)
+            if u == pb:
+                break
+            at = best[u][1]
+            for v in adj.get(u, ()):
+                if v in done or polys[v]["water"] or polys[v]["steep"]:
+                    continue
+                ends = clip_segment(*portal[(u, v)], box=box)
+                if ends is None:
+                    continue
+                mid = ((ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2)
+                reach = spent + math.dist(at, mid)
+                if v not in best or reach < best[v][0]:
+                    best[v] = (reach, mid)
+                    before[v] = u
+                    heapq.heappush(queue, (reach, v))
+        if pb not in done:
+            return None
+        gates, v = [], pb
+        while before[v] is not None:
+            ends = clip_segment(*portal[(before[v], v)], box=box)
+            gates.append(
+                [
+                    (
+                        ends[0][0] + (ends[1][0] - ends[0][0]) * t / WALK_SAMPLES,
+                        ends[0][1] + (ends[1][1] - ends[0][1]) * t / WALK_SAMPLES,
+                    )
+                    for t in range(WALK_SAMPLES + 1)
+                ]
+            )
+            v = before[v]
+        reach = [(0.0, a[:2])]
+        for gate in [*reversed(gates), [b[:2]]]:
+            reach = [min((d + math.dist(p, q), q) for d, p in reach) for q in gate]
+        return reach[0][0]
 
     masks = bytearray(CELLS * CELLS)
     floors, links = [], []
@@ -891,6 +1000,9 @@ def rasterize_tile(rc):
                     for lb in range(len(layers.get(j, ()))):
                         land = surfaces[la][1] == 1 and layers[j][lb][1] == 1
                         if not linked(i, la, j, lb):
+                            walked = walk_round(i, la, j, lb) if la or lb else None
+                            if walked is not None:
+                                links.append((i, layers[i][la][0], j, layers[j][lb][0], Walk(walked)))
                             continue
                         restriction = None
                         if land:
@@ -1127,7 +1239,7 @@ def reset_floors():
     """Empty what assemble_floors fills, so the grid can be assembled again after a tile is rasterized afresh."""
     for a in (FLOOR_CELL, FLOOR_VAL, FLOOR_Z, FLOOR_LAYER):
         del a[:]
-    for d in (LINKS, FREE, FLOORS_OF, LINKED_OF, FLOORS_AT, WET_STEPS, NARROW_STEPS):
+    for d in (LINKS, FREE, WALKS, FLOORS_OF, LINKED_OF, FLOORS_AT, WET_STEPS, NARROW_STEPS):
         d.clear()
 
 
@@ -1797,7 +1909,7 @@ class RawLinks:
     held gigabytes through the whole graph build. Heights and costs are the workers' own doubles, so every value
     reads back exactly as it was sent."""
 
-    NONE, FREE, COST, WET, NARROW = range(5)
+    NONE, FREE, COST, WET, NARROW, WALK = range(6)
 
     def __init__(self):
         self.i, self.j = array("i"), array("i")
@@ -1822,6 +1934,9 @@ class RawLinks:
             elif cost == NARROW_STEP:
                 self.kind.append(self.NARROW)
                 self.cost.append(0.0)
+            elif isinstance(cost, Walk):
+                self.kind.append(self.WALK)
+                self.cost.append(cost)
             else:
                 self.kind.append(self.COST)
                 self.cost.append(cost)
@@ -1830,9 +1945,9 @@ class RawLinks:
         return len(self.kind)
 
     def __iter__(self):
-        sentinels = (None, FREE_STEP, None, WET_STEP, NARROW_STEP)
+        sentinels = (None, FREE_STEP, None, WET_STEP, NARROW_STEP, None)
         for n, kind in enumerate(self.kind):
-            cost = self.cost[n] if kind == self.COST else sentinels[kind]
+            cost = self.cost[n] if kind == self.COST else Walk(self.cost[n]) if kind == self.WALK else sentinels[kind]
             yield self.i[n], self.za[n], self.j[n], self.zb[n], cost
 
 
@@ -1871,7 +1986,12 @@ def assemble_floors(floors, links, *, directed=False):
             cost = None
         current = LINKS[a]
         if b not in current or cheaper(current[b], cost):
-            current[b] = cost
+            current[b] = float(cost) if isinstance(cost, Walk) else cost
+            # the link kept is the one marked: a drop that is cheaper than a walk between the same cells stays a drop
+            if isinstance(cost, Walk):
+                WALKS.add((a, b))
+            else:
+                WALKS.discard((a, b))
     for n in sorted(LINKS):
         LINKED_OF[cluster_of_cell(n)].append(n)
     print(
@@ -2055,7 +2175,7 @@ def encode_floors(grid, k, lnode):
             if cost is not None:
                 dx, dy = offset(u, v)
                 assert -8 <= dx <= 7 and -8 <= dy <= 7, (dx, dy)
-                drops.append((lnode(u), dx + 8, dy + 8, layer(v), round(cost)))
+                drops.append((lnode(u), dx + 8, dy + 8, layer(v), drop_symbol(u, v, cost)))
                 continue
             assert d is not None, (u, v)
             if (u, v) in carried:
@@ -2081,6 +2201,13 @@ def encode_floors(grid, k, lnode):
     out.append(enc(len(drops), 3))
     out += [enc(n, 3) + enc(dx, 1) + enc(dy, 1) + enc(la, 1) + enc(cost, 2) for n, dx, dy, la, cost in sorted(drops)]
     return "".join(out)
+
+
+def drop_symbol(u, v, cost):
+    """A drop record's two-symbol cost: whole yards below WALK_MARK, plus WALK_MARK for a dry walk (not a fall)."""
+    yards = round(cost)
+    assert yards < WALK_MARK, (u, v, cost)
+    return yards + WALK_MARK * ((u, v) in WALKS)
 
 
 def implicit_landing(k, u, dx, dy):
@@ -2117,7 +2244,7 @@ def encode_directed_floors(k, lnode):
             layer = FLOOR_LAYER[v - GW * GH] if v >= GW * GH else 0
             if cost is not None:
                 assert -8 <= dx <= 7 and -8 <= dy <= 7, (dx, dy)
-                drops.append((lnode(u), dx + 8, dy + 8, layer, round(cost)))
+                drops.append((lnode(u), dx + 8, dy + 8, layer, drop_symbol(u, v, cost)))
             else:
                 masks[u].setdefault(DIRS[dx, dy], []).append(layer)
 
@@ -2206,7 +2333,7 @@ def main():
     inputs = tile_hashes(TILES.values()) if args.metrics else {}
     code = tile_hashes(Path(__file__).parent.glob("*.py")) if args.metrics else {}
     HOPS[:] = hops(map_id)
-    components(places(map_id), HOPS)
+    components(places(map_id), HOPS, places(map_id, lifts=True))
     phases["components"] = time.perf_counter() - checkpoint
     checkpoint = time.perf_counter()
     grid, masks = bytearray(GW * GH), bytearray(GW * GH)

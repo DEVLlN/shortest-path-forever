@@ -655,10 +655,14 @@ L["Right-click to choose map services."] = "Rechtsklick, um Dienste auf der Kart
 L["Use TomTom's arrow"] = "TomTom-Pfeil verwenden" -- mt
 L["With TomTom installed, point TomTom's arrow at each step instead of our arrow and the game's marker."] =
 	"Wenn TomTom installiert ist, richtet sich der TomTom-Pfeil auf jeden Schritt statt unseres Pfeils und der Spielmarkierung." -- mt
-L["The compass can stay on screen without a journey."] = "Der Kompass kann auch ohne Reise auf dem Bildschirm bleiben." -- mt
+L["The tracker's text keeps the game's font."] = "Die Tracker-Schrift behält die Schriftart des Spiels." -- mt
 L["Mailbox"] = "Briefkasten" -- mt
 L["Skip this stop"] = "Diesen Halt überspringen" -- mt
 L["Destination queued until combat ends."] = "Ziel bis zum Ende des Kampfes vorgemerkt." -- mt
 L["Keep the compass visible without a journey"] = "Kompass auch ohne Reise anzeigen"
 L["Shows your heading when there are no directions to follow. Requires Show the compass."] =
 	"Zeigt deine Blickrichtung an, wenn keine Wegführung aktiv ist. Erfordert „Kompass zeigen“."
+L["Flight detour allowance"] = "Flugumweg" -- mt
+L["How much extra time you are willing to spend to take a flight instead of walking."] =
+	"Wie viel zusätzliche Zeit du für einen Flug statt eines Fußwegs einplanen möchtest." -- mt
+L["%d min"] = "%d Min." -- mt

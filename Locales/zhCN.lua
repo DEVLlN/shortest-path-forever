@@ -643,10 +643,14 @@ L["Right-click to choose map services."] = "右键点击选择地图服务。" -
 L["Use TomTom's arrow"] = "使用 TomTom 的箭头" -- mt
 L["With TomTom installed, point TomTom's arrow at each step instead of our arrow and the game's marker."] =
 	"安装 TomTom 时，用 TomTom 的箭头指向每一步，替代本插件箭头和游戏标记。" -- mt
-L["The compass can stay on screen without a journey."] = "没有旅程时，指南针也可以留在屏幕上。" -- mt
+L["The tracker's text keeps the game's font."] = "追踪器文字保持游戏字体。" -- mt
 L["Mailbox"] = "邮箱" -- mt
 L["Skip this stop"] = "跳过此采集点" -- mt
 L["Destination queued until combat ends."] = "目的地已排队，战斗结束后规划。" -- mt
 L["Keep the compass visible without a journey"] = "没有旅程时仍显示指南针"
 L["Shows your heading when there are no directions to follow. Requires Show the compass."] =
 	"没有路线指引时显示你的朝向。需要开启“显示指南针”。"
+L["Flight detour allowance"] = "飞行绕路时间" -- mt
+L["How much extra time you are willing to spend to take a flight instead of walking."] =
+	"选择搭乘飞行路线而非步行时，你愿意多花的时间。" -- mt
+L["%d min"] = "%d分钟" -- mt
