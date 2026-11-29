@@ -1,4 +1,5 @@
 -- Run from the repository root: luajit tests/companion_pin_routing_spec.lua
+-- luacheck: globals loadfile
 local originalLoad = loadfile
 loadfile = function(path)
 	if path:match("Journey/JourneyInput%.lua$") then

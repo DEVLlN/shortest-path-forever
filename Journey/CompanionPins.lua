@@ -220,7 +220,9 @@ function Pins.Install(onZone, chatBoxOpen)
 		if not (Pins.ShiftRouteModifier() and map:IsShown() and ns.db.journey and not ChatBoxOpen()) then
 			return
 		end
-		for _, frame in ipairs(GetMouseFoci()) do
+		for _, focus in ipairs(GetMouseFoci()) do
+			local frame = focus
+			---@cast frame Frame
 			if frame ~= map and not frame:IsForbidden() and not frame:IsProtected() then
 				local handler = CompanionPinHandler(frame)
 				if handler and ArmClick(frame, handler) then
