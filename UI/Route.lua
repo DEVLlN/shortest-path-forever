@@ -363,6 +363,7 @@ function RoutePin:Draw()
 	-- The journey's own paths come first; Itinerary.lua's later hops recede, unless NavigateRoute asked for full strength.
 	mapView.current = journey and not (goal and (goal.stop or goal).unfaded) and #paths or math.huge
 	mapView.tour = journey and Tour()
+	mapView.loop = mapView.tour and ns.JourneyStops and select(3, ns.JourneyStops()) ~= nil or false
 	mapView.highlight = journey and hoveredStops or nil
 	-- A journey's dots run every few pixels whatever the zoom: only those near the view are drawn. Lines of other
 	-- pins (RouteTransports.lua) are short and do not follow the view.
@@ -517,7 +518,7 @@ function Layer:RefreshStops()
 	local first, marks = stopIndex or 1, {}
 	local behindIcon = ns.db.keepOriginalMapIcons == true
 	self.mirroredWaypoint = ns.CompanionMaps.OpenWaypointMarksStop(stops and stops[first] or goal)
-	for index = first, stops and #stops or 1 do
+	for _, index in ipairs(stops and ns.StopsToMark() or { 1 }) do
 		local point = stops and stops[index] or goal
 		local x, y = MapPosition(point, mapID)
 		if
@@ -576,29 +577,13 @@ function Layer:RefreshStops()
 	self.stopMarks = {}
 	for _, group in ipairs(groups) do
 		local x, y, numbers, labels, details, ground = 0, 0, {}, {}, {}, {}
-		local quests, questSeen = {}, {}
 		for i, mark in ipairs(group) do
 			x, y, numbers[i], labels[i] = x + mark.x, y + mark.y, mark.index, mark.label
 			-- Details stay with the stop that has them, so the tooltip can keep each stop's own lines together.
 			details[i] = mark.details or {}
 			ground[i] = mark.ground or false
-			for _, questID in ipairs(mark.quests or {}) do
-				if not questSeen[questID] then
-					questSeen[questID] = true
-					quests[#quests + 1] = questID
-				end
-			end
 		end
-		-- A hand-in only counts after every objective quest the pin's stops name.
-		for _, mark in ipairs(group) do
-			for _, questID in ipairs(mark.handins or {}) do
-				if not questSeen[questID] then
-					questSeen[questID] = true
-					quests[#quests + 1] = questID
-				end
-			end
-		end
-		local lead = group[1]
+		local quests, lead = ns.GroupQuests(group), group[1]
 		-- A shared button stands for several places, so only a stop on its own wears its badge.
 		local look = #group == 1 and lead.look or nil
 		local later, numbered = lead.index ~= first, numbers

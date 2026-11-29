@@ -79,6 +79,7 @@
 ---@field APIInput SPFAPIInput the public API's argument checks and answers (Core/APIInput.lua)
 ---@field EstimateWalks fun(owner: string, from: SPFAPIPlace, targets: SPFAPIPlace[], callback: fun(costs: (number|false)[], reason: SPFAPIWalkReason?), opts?: SPFAPIWalkOptions): cancel: fun()?, reason: SPFAPIWalkRefusal? one walking search to every target on the from point's walking map (#913)
 ---@field WalkPath fun(owner: string, from: SPFAPIPlace, to: SPFAPIPlace, callback: fun(path: SPFAPIWalkPath?, reason: SPFAPIWalkReason?), opts?: SPFAPIWalkOptions): cancel: fun()?, reason: SPFAPIWalkRefusal?
+---@field PlanRoute fun(owner: string, from: SPFAPIPlace|"player", to: SPFAPIPlace, callback: fun(route: SPFAPIPlannedRoute?, reason: SPFAPIWalkReason?)): cancel: fun()?, reason: SPFAPIWalkRefusal? the route a journey would take, without starting one (Core/APIWalks.lua)
 ---@field NavVersion fun(): string the walking data this build ships, for dropping cached walk costs
 ---@field DestinationPinScale fun(): number the world map journey goal pin's share of its stock size (UI/StopPin.lua)
 ---@field RefreshJourneyMapIcons fun() redraws the world map goal pins using the player's settings (UI/Route.lua)
@@ -100,6 +101,7 @@
 ---@field hearthMinimumSavings number
 ---@field teleportMinimumSavings number
 ---@field roadDetour number
+---@field flightAllowance number
 ---@field destinationPinSize number
 ---@field arrowScale number
 ---@field minimapRouteScale number
@@ -442,6 +444,7 @@
 ---@field avoidHighZones? boolean -- walks go round zones whose lowest level is 4 or more above yours (Hazards.lua)
 ---@field followRoads? boolean -- walks prefer roads (Data/RoadCells.lua)
 ---@field roadDetour? number -- extra off-road cost in percent, 0 to 200, default 50
+---@field flightAllowance? number -- extra minutes a journey may spend to fly instead of walking, default 0
 ---@field whatsNew? boolean
 ---@field seenVersion? string -- the version last loaded, for the line after an update (WhatsNew.lua)
 ---@field debug? boolean
@@ -544,6 +547,7 @@ ShortestPathForeverPathData = nil
 ---@field placeholder? boolean -- a straight stand-in for a walk no search has measured
 ---@field route? number
 ---@field stop? number -- the stop this path leads to, for a pointer hovering it (Itinerary.lua, Route.lua)
+---@field tier? "far"|"walked" -- a looping route's later hop past the near ones, drawn fainter (Itinerary.lua)
 ---@field color? ColorMixin
 ---@class SPFLeg
 ---@field mode SPFMode
@@ -614,6 +618,7 @@ ShortestPathForeverPathData = nil
 ---@field withoutOpening? SPFLeg plan as if this step, from where it leaves, were not there
 ---@field incumbent? number
 ---@field incumbentPlan? SPFPlan
+---@field flightAllowance? number extra minutes a journey may spend to fly instead of walking
 ---@field lowerBound? boolean the soonest any route could arrive, before the hearth, teleport and ride preferences
 ---@field endpointBounds? boolean use terrain lower bounds for unresolved start and goal walks
 ---@field hearthMinimumSavings? number

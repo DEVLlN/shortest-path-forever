@@ -46,6 +46,25 @@ function ns.StopQuests(point)
 	return quests
 end
 
+-- The quests one map button's marks name, each once: every mark's objective quests in order, then their hand-ins, since
+-- a hand-in only counts after every objective quest the button's stops name.
+---@param group {quests?: integer[], handins?: integer[]}[]
+---@return integer[]
+function ns.GroupQuests(group)
+	local quests, seen = {}, {}
+	for _, field in ipairs({ "quests", "handins" }) do
+		for _, mark in ipairs(group) do
+			for _, questID in ipairs(mark[field] or {}) do
+				if not seen[questID] then
+					seen[questID] = true
+					quests[#quests + 1] = questID
+				end
+			end
+		end
+	end
+	return quests
+end
+
 -- The quests the drawn stops mark: the stops from the one being travelled to, as Route.lua draws them, and a lone
 -- destination. A corpse run's goal marks no quest, and a player who turned the switch off keeps every marker the
 -- game draws (#871).
@@ -80,10 +99,10 @@ local function Marked()
 			marked[questID] = true
 		end
 	end
-	local points, index = ns.JourneyStops()
+	local points = ns.JourneyStops()
 	if points then
-		for i = index or 1, #points do
-			Add(points[i])
+		for _, index in ipairs(ns.StopsToMark()) do
+			Add(points[index])
 		end
 	else
 		Add(goal)

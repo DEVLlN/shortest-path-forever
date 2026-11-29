@@ -655,10 +655,17 @@ L["Right-click to choose map services."] = "Clic derecho para elegir los servici
 L["Use TomTom's arrow"] = "Usar la flecha de TomTom" -- mt
 L["With TomTom installed, point TomTom's arrow at each step instead of our arrow and the game's marker."] =
 	"Con TomTom instalado, apunta la flecha de TomTom a cada paso en lugar de nuestra flecha y el marcador del juego." -- mt
-L["The compass can stay on screen without a journey."] = "La brújula puede quedarse en pantalla sin un viaje." -- mt
+L["The tracker's text keeps the game's font."] = "El texto del rastreador conserva la fuente del juego." -- mt
 L["Mailbox"] = "Buzón" -- mt
 L["Skip this stop"] = "Omitir esta parada" -- mt
 L["Destination queued until combat ends."] = "Destino en espera hasta que termine el combate." -- mt
 L["Keep the compass visible without a journey"] = "Mantener la brújula visible sin un viaje"
 L["Shows your heading when there are no directions to follow. Requires Show the compass."] =
 	"Muestra hacia dónde miras cuando no hay indicaciones que seguir. Requiere activar «Mostrar la brújula»."
+L["Flight detour allowance"] = "Margen de desvío en vuelo" -- mt
+L["How much extra time you are willing to spend to take a flight instead of walking."] =
+	"Cuánto tiempo de más estás dispuesto a dedicar a volar en vez de caminar." -- mt
+L["%d min"] = "%d min" -- mt
+L["Keep original map icons when routing"] = "Mantener los íconos originales del mapa al trazar rutas" -- mt
+L["Put the journey's destination pin behind the original world map icon."] =
+	"Coloca el marcador de destino del viaje detrás del ícono original del mapa del mundo." -- mt
